@@ -1,6 +1,6 @@
 import { router, Stack } from 'expo-router';
 import { ScrollView, StyleSheet, View } from 'react-native';
-import { Snackbar, Switch, Text, useTheme } from 'react-native-paper';
+import { IconButton, Snackbar, Text, useTheme } from 'react-native-paper';
 
 import { AddFab } from '@/components/AddFab';
 import { Amount } from '@/components/Amount';
@@ -43,15 +43,15 @@ export default function RecurringRulesScreen() {
       right={
         <View style={styles.right}>
           <Amount value={rule.amount} kind={amountKindOf(rule.type)} variant="bodyLarge" style={styles.amount} />
-          {/* 止めているものは一覧からそのまま動かせる（2026-10-24 改善要望: 動かし方が分からない） */}
-          {!rule.is_active && (
-            <Switch
-              value={false}
-              disabled={setActive.isPending}
-              onValueChange={() => setActive.mutate({ id: rule.id, isActive: true })}
-              accessibilityLabel={`${rule.name}を動かす`}
-            />
-          )}
+          {/* 有効・無効の欄の間を矢印で移す（2026-12-03 改善要望: 止めている欄の中のスイッチでは状態が分かりにくい） */}
+          <IconButton
+            icon={rule.is_active ? 'arrow-down' : 'arrow-up'}
+            size={20}
+            disabled={setActive.isPending}
+            onPress={() => setActive.mutate({ id: rule.id, isActive: !rule.is_active })}
+            accessibilityLabel={rule.is_active ? `${rule.name}を無効にする` : `${rule.name}を有効にする`}
+            style={styles.move}
+          />
         </View>
       }
       onPress={() => openRule(rule.id)}
@@ -73,8 +73,8 @@ export default function RecurringRulesScreen() {
               定期支払いがありません
             </Text>
           )}
-          {active.length > 0 && <SectionCard>{active.map(renderRule)}</SectionCard>}
-          {paused.length > 0 && <SectionCard title="止めている定期支払い">{paused.map(renderRule)}</SectionCard>}
+          {active.length > 0 && <SectionCard title="有効">{active.map(renderRule)}</SectionCard>}
+          {paused.length > 0 && <SectionCard title="無効">{paused.map(renderRule)}</SectionCard>}
         </ScrollView>
       )}
       <AddFab label="定期支払いを追加" onPress={() => openRule('new')} />
@@ -90,5 +90,6 @@ const styles = StyleSheet.create({
   list: { padding: SPACING.screen, paddingTop: 4, gap: SPACING.gap, paddingBottom: 96 },
   empty: { padding: 24, textAlign: 'center' },
   amount: { fontWeight: '700' },
-  right: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  right: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  move: { margin: 0 },
 });
