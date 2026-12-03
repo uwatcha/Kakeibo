@@ -27,6 +27,7 @@ import {
 } from './api';
 import type { TransactionItem } from './items';
 import { hasFilters, type SearchFilters } from './search';
+import { fetchOpenConflicts, type RecordConflict, restoreConflict, reviewConflict } from './conflictsApi';
 
 export const transactionKeys = {
   all: ['transactions'] as const,
@@ -197,4 +198,19 @@ export function useUnconfirmed(today: string) {
 export function useConfirmTransactions() {
   const invalidate = useInvalidateAfterWrite();
   return useMutation({ mutationFn: (ids: string[]) => confirmTransactions(ids), onSuccess: invalidate });
+}
+
+/** まとめて消した記録で、まだ確かめていないもの（記録の確認の「重複」） */
+export function useOpenConflicts() {
+  return useQuery({ queryKey: [...transactionKeys.all, 'conflicts'], queryFn: fetchOpenConflicts });
+}
+
+export function useReviewConflict() {
+  const invalidate = useInvalidateAfterWrite();
+  return useMutation({ mutationFn: (id: string) => reviewConflict(id), onSuccess: invalidate });
+}
+
+export function useRestoreConflict() {
+  const invalidate = useInvalidateAfterWrite();
+  return useMutation({ mutationFn: (conflict: RecordConflict) => restoreConflict(conflict), onSuccess: invalidate });
 }

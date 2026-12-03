@@ -23,6 +23,8 @@ import { useAccounts, useBalanceMap } from '@/features/accounts/hooks';
 import { useCategories } from '@/features/categories/hooks';
 import { useEmployers } from '@/features/employers/hooks';
 import { findSameDayAmount, type Transaction } from '@/features/transactions/api';
+import { findManualConflict, mergeManualInto } from '@/features/transactions/conflicts';
+import { fetchRecordsAround, logConflict } from '@/features/transactions/conflictsApi';
 import { CategoryPicker } from '@/features/transactions/components/CategoryPicker';
 import { DateField } from '@/features/transactions/components/DateField';
 import { recordStatus } from '@/features/transactions/confirmation';
@@ -69,11 +71,15 @@ import {
 } from '@/features/transactions/transactionRules';
 import { toTokyoDateString } from '@/lib/date';
 import { parseYen } from '@/lib/money';
+import { RECURRING_MATCH_DAYS } from '../../../supabase/functions/_shared/recurringMatch';
 import { warningColors } from '@/theme';
 
 const OTHER = 'other';
 
 /** 記録の入力・編集。フォームの値と確かめ方は features/transactions/form/values.ts、自動入力は useFormAssist */
+/** 手で入れたときに、自動で入った記録・定期支払いの記録にまとめる種類（立て替えなどは別の記録として入れる） */
+const MERGEABLE_TYPES: readonly TransactionType[] = ['expense', 'income', 'transfer'];
+
 export default function TransactionEditScreen() {
   const theme = useTheme();
   // 口座の利用履歴の＋から開いたときは accountId にその口座が入っている
@@ -172,6 +178,32 @@ export default function TransactionEditScreen() {
   const [duplicate, setDuplicate] = useState<{ values: FormValues; matches: Transaction[] } | null>(null);
 
   const onSubmit = async (values: FormValues, skipDuplicateCheck = false) => {
+    const row = toTransactionRow(values, categories.data ?? [], toTokyoDateString());
+    try {
+      // 自動で入った記録（メール・写真）や定期支払いの記録と同じ支払いなら、新しく作らずにまとめる
+      // （2026-12-03 ユーザーの指定。内容は手入力を優先し、手入力の記録は「記録の確認」の「重複」に残す）
+      if (
+        isNew &&
+        MERGEABLE_TYPES.includes(values.type) &&
+        itemRows(values).length === 0 &&
+        advanceItems(values).length === 0
+      ) {
+        const found = findManualConflict(row, await fetchRecordsAround(row.date, row.date, RECURRING_MATCH_DAYS));
+        if (found) {
+          await update.mutateAsync({ id: found.id, values: mergeManualInto(row, found) });
+          // まとめたあとに残せなくても、同じ記録をもう1件作らない
+          await logConflict('manual', found.id, row).catch(() => undefined);
+          await saveLastUsedAccounts(values.type, {
+            fromAccountId: row.from_account_id,
+            toAccountId: row.to_account_id,
+          });
+          router.back();
+          return;
+        }
+      }
+    } catch {
+      // 確かめられなくても保存は続ける（Snackbar で知らせる）
+    }
     if (isNew && !skipDuplicateCheck) {
       try {
         const matches = await findSameDayAmount(values.date, parseYen(values.amount)!);
@@ -183,7 +215,6 @@ export default function TransactionEditScreen() {
         // 確かめられなくても保存は続ける
       }
     }
-    const row = toTransactionRow(values, categories.data ?? [], toTokyoDateString());
     try {
       let savedId = id;
       if (isNew) {

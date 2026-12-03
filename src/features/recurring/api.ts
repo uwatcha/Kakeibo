@@ -3,6 +3,10 @@ import { addDays } from '@/lib/date';
 import { supabase } from '@/lib/supabase';
 import type { Database } from '@/types/database';
 
+import { findRecurringConflict } from '@/features/transactions/conflicts';
+import { fetchRecordsAround, logConflict } from '@/features/transactions/conflictsApi';
+
+import { RECURRING_MATCH_DAYS } from '../../../supabase/functions/_shared/recurringMatch';
 import { occurrencesBetween } from './schedule';
 
 export type RecurringRule = Database['public']['Tables']['recurring_rules']['Row'];
@@ -33,32 +37,55 @@ export async function fetchGeneratedTransactions(ruleId: string): Promise<Transa
   return data;
 }
 
-/** ルールの回のうち、まだ追加していない分を記録にする。追加した件数を返す */
+/**
+ * ルールの回のうち、まだ追加していない分を記録にする。追加した件数を返す。
+ * 同じ支払いがもう記録されている回（メール・写真・手入力。conflicts の findRecurringConflict）は入れず、
+ * 入れなかった回は record_conflicts に残す（2026-12-03 ユーザーの指定: 先に入った記録を残し、後の記録は消して、あとから確かめる）。
+ * 残した記録が自動で入ったもの（メール・写真）なら、内容はルールの名前にする（タイトルは手で付けた名前を優先）
+ */
 async function generateForRule(rule: RecurringRule, today: string): Promise<number> {
   const until = monthsLater(today, GENERATE_AHEAD_MONTHS);
   const dates = occurrencesBetween(rule, rule.generated_until, until);
+  const rowFor = (date: string) => ({
+    type: rule.type,
+    amount: rule.amount,
+    from_account_id: rule.from_account_id,
+    to_account_id: rule.to_account_id,
+    category_id: rule.category_id,
+    date,
+    payee: rule.name,
+    recurring_rule_id: rule.id,
+    // 自動で入れた記録は、人が確認するまで未確認
+    is_confirmed: false,
+  });
+  const fresh: string[] = [];
   if (dates.length > 0) {
-    const { error } = await supabase.from('transactions').upsert(
-      dates.map((date) => ({
-        type: rule.type,
-        amount: rule.amount,
-        from_account_id: rule.from_account_id,
-        to_account_id: rule.to_account_id,
-        category_id: rule.category_id,
-        date,
-        payee: rule.name,
-        recurring_rule_id: rule.id,
-        // 自動で入れた記録は、人が確認するまで未確認
-        is_confirmed: false,
-      })),
-      { onConflict: 'recurring_rule_id,date', ignoreDuplicates: true },
-    );
+    const existing = await fetchRecordsAround(dates[0], dates[dates.length - 1], RECURRING_MATCH_DAYS);
+    const used = new Set<string>();
+    for (const date of dates) {
+      const found = findRecurringConflict(rule, date, existing, used);
+      if (!found) {
+        fresh.push(date);
+        continue;
+      }
+      used.add(found.id);
+      await logConflict('recurring', found.id, rowFor(date));
+      if (found.auto_source && found.payee !== rule.name) {
+        const { error } = await supabase.from('transactions').update({ payee: rule.name }).eq('id', found.id);
+        if (error) throw error;
+      }
+    }
+  }
+  if (fresh.length > 0) {
+    const { error } = await supabase
+      .from('transactions')
+      .upsert(fresh.map(rowFor), { onConflict: 'recurring_rule_id,date', ignoreDuplicates: true });
     if (error) throw error;
   }
   // 消した記録を作り直さないよう、どこまで追加したかを残す
   const { error } = await supabase.from('recurring_rules').update({ generated_until: until }).eq('id', rule.id);
   if (error) throw error;
-  return dates.length;
+  return fresh.length;
 }
 
 /** 動いているルールすべてについて、期日の来た回（と少し先の回）を記録にする */
@@ -108,7 +135,9 @@ export async function setRuleActive(id: string, isActive: boolean, today: string
   if (isActive) {
     const { data, error } = await supabase.from('recurring_rules').select('generated_until').eq('id', id).single();
     if (error) throw error;
-    if (data.generated_until && data.generated_until < today) update.generated_until = addDays(today, -1);
+    // 一度も入れていないルール（generated_until がない）も、開始日までさかのぼらない（2026-12-03: 止めてあったルールを
+    // 動かしたら、10月の回から入り、メールで入っていた記録と二重になった）
+    if (!data.generated_until || data.generated_until < today) update.generated_until = addDays(today, -1);
   }
   const { error } = await supabase.from('recurring_rules').update(update).eq('id', id);
   if (error) throw error;

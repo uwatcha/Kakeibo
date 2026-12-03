@@ -54,6 +54,7 @@ export type Database = {
           transfer_priority: number
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           default_category_id?: string | null
@@ -103,6 +104,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -136,6 +138,7 @@ export type Database = {
           shown: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           conversation_id: string
           created_at?: string
@@ -175,6 +178,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           anthropic_api_key?: string | null
           anthropic_key_saved_at?: string | null
@@ -202,6 +206,7 @@ export type Database = {
           prompt_tokens: number
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: never
@@ -231,6 +236,7 @@ export type Database = {
           sort_order: number
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -270,6 +276,7 @@ export type Database = {
           payment_month_offset: number
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           account_id: string
           closing_day: number
@@ -313,6 +320,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           atm_cash_account_id?: string | null
           last_seen_at?: string | null
@@ -355,6 +363,7 @@ export type Database = {
           source: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           account_id?: string | null
           enabled?: boolean
@@ -405,6 +414,7 @@ export type Database = {
           transaction_id: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           account_id?: string | null
           amount?: number | null
@@ -497,6 +507,7 @@ export type Database = {
           sort_order: number
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -543,6 +554,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           category_id?: string | null
           kind?: Database["public"]["Enums"]["category_kind"]
@@ -571,6 +583,45 @@ export type Database = {
           },
         ]
       }
+      record_conflicts: {
+        Row: {
+          created_at: string
+          id: string
+          kept_transaction_id: string | null
+          removed: NonNullable<Json>
+          reviewed: boolean
+          source: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          kept_transaction_id?: string | null
+          removed: NonNullable<Json>
+          reviewed?: boolean
+          source: string
+          user_id?: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          kept_transaction_id?: string | null
+          removed?: NonNullable<Json>
+          reviewed?: boolean
+          source?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "record_conflicts_kept_transaction_id_fkey"
+            columns: ["kept_transaction_id"]
+            isOneToOne: false
+            referencedRelation: "transactions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       recurring_rules: {
         Row: {
           amount: number
@@ -583,6 +634,7 @@ export type Database = {
           id: string
           interval_months: number
           is_active: boolean
+          match_names: string[]
           name: string
           sort_order: number
           start_date: string
@@ -590,6 +642,7 @@ export type Database = {
           type: Database["public"]["Enums"]["txn_type"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           amount: number
           category_id?: string | null
@@ -601,6 +654,7 @@ export type Database = {
           id?: string
           interval_months?: number
           is_active?: boolean
+          match_names?: string[]
           name: string
           sort_order?: number
           start_date: string
@@ -619,6 +673,7 @@ export type Database = {
           id?: string
           interval_months?: number
           is_active?: boolean
+          match_names?: string[]
           name?: string
           sort_order?: number
           start_date?: string
@@ -662,6 +717,7 @@ export type Database = {
           transaction_id: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           amount: number
           category_id?: string | null
@@ -730,6 +786,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           account_guessed?: boolean
           amount: number
@@ -844,6 +901,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           monthly_living_cost?: number | null
           updated_at?: string
@@ -869,6 +927,7 @@ export type Database = {
           name: string | null
           transfer_priority: number | null
         }
+        ComputedFields: never
         Relationships: []
       }
     }
@@ -881,7 +940,10 @@ export type Database = {
         Args: { destination: string; source: string }
         Returns: number
       }
-      rotate_email_import_token: { Args: never; Returns: string }
+      rotate_email_import_token: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
     }
     Enums: {
       account_kind:

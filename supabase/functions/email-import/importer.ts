@@ -2,7 +2,15 @@
 // DB や AI を呼ばない部分は _shared/emailParse.ts（メールの読み取り）と _shared/emailPayee.ts（内容・カテゴリの決め方）
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 
-import { type Bill, type EmailKind, isAtm, isDebitCardName, parseMail, SOURCE_OF, topUpTarget } from '../_shared/emailParse.ts';
+import {
+  type Bill,
+  type EmailKind,
+  isAtm,
+  isDebitCardName,
+  parseMail,
+  SOURCE_OF,
+  topUpTarget,
+} from '../_shared/emailParse.ts';
 import { MAIL_DEBIT_NAME } from '../_shared/personal.ts';
 import {
   addDays,
@@ -13,7 +21,23 @@ import {
   type PayeeRule,
   readPayeeAnswers,
 } from '../_shared/emailPayee.ts';
-import { FALLBACK_MODEL, GeminiError, generateWithRetry, isTemporary, LIGHT_FALLBACK_MODEL } from '../_shared/gemini.ts';
+import {
+  FALLBACK_MODEL,
+  GeminiError,
+  generateWithRetry,
+  isTemporary,
+  LIGHT_FALLBACK_MODEL,
+} from '../_shared/gemini.ts';
+import {
+  closest,
+  RECURRING_MATCH_DAYS,
+  readSameTitleAnswer,
+  sameDirectionTypes,
+  type SameTitleCandidate,
+  sameTitlePrompt,
+  sameTitleQuestion,
+  titlesMatch,
+} from '../_shared/recurringMatch.ts';
 
 export type Mail = { id: string; from: string; subject: string; date: string; body: string };
 
@@ -212,7 +236,11 @@ export class Importer {
 
   /** AI に内容とカテゴリを決めてもらい、分かったものは対応表に入れる。混み合いで決められなければ false */
   private async askAi(items: PayeeQuestion[]): Promise<boolean> {
-    const { data: ai } = await this.db.from('ai_settings').select('gemini_api_key, model').eq('user_id', this.userId).maybeSingle();
+    const { data: ai } = await this.db
+      .from('ai_settings')
+      .select('gemini_api_key, model')
+      .eq('user_id', this.userId)
+      .maybeSingle();
     const { data: settings } = await this.db
       .from('email_import_settings')
       .select('summary_rules')
@@ -283,6 +311,135 @@ export class Importer {
       .eq('user_id', this.userId);
   }
 
+  /**
+   * 定期支払いの記録と同じ支払いのメールなら、記録は増やさず、定期支払いの記録の金額をメールの金額に直して確認済みにする
+   * （2026-12-03 ユーザーの指定: 定期支払いの記録とメールの記録が二重になっていた。先に入った定期支払いの記録を残す。
+   * 金額はメールの金額。メールは「記録の確認」の「重複」に残し、あとから確かめて記録し直せるようにする）。
+   * 前後 RECURRING_MATCH_DAYS 日の、同じ向きの定期支払いの記録のうち、名前（ルールの名前・覚えた利用先）が
+   * メールの利用先・内容と同じものを指すもの。名前で決まらなければ AI に聞き、同じと分かった利用先はルールに覚える。
+   * 同じ種類のメールがもう結び付いている記録は除く（同じ月に同じサービスを2回払ったとき）。見つけた記録の id を返す
+   */
+  private async recurringDuplicate(row: ImportRow, direction: 'expense' | 'income', titles: (string | null)[]) {
+    if (!row.date || !row.amount || titles.every((t) => !t)) return null;
+    const { data } = await this.db
+      .from('transactions')
+      .select('id, date, amount, recurring_rule_id, recurring_rules(name, match_names)')
+      .eq('user_id', this.userId)
+      .not('recurring_rule_id', 'is', null)
+      .in('type', sameDirectionTypes(direction))
+      .gte('date', addDays(row.date, -RECURRING_MATCH_DAYS))
+      .lte('date', addDays(row.date, RECURRING_MATCH_DAYS));
+    type Candidate = {
+      id: string;
+      date: string;
+      amount: number;
+      recurring_rule_id: string;
+      recurring_rules: { name: string; match_names: string[] } | null;
+    };
+    const candidates: Candidate[] = [];
+    for (const c of (data ?? []) as unknown as Candidate[]) {
+      if (!c.recurring_rules) continue;
+      const { count } = await this.db
+        .from('email_imports')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', this.userId)
+        .eq('kind', row.kind!)
+        .neq('id', row.id)
+        .or(`duplicate_of.eq.${c.id},transaction_id.eq.${c.id}`);
+      if (!count) candidates.push(c);
+    }
+    if (candidates.length === 0) return null;
+    const byName = candidates.filter((c) =>
+      titlesMatch([c.recurring_rules!.name, ...c.recurring_rules!.match_names], titles),
+    );
+    let found = closest(byName, row.date);
+    if (!found) {
+      const asked = await this.askSameTitle(row, titles, candidates);
+      if (asked === 'busy') {
+        // AI を使えないときは、同じ金額の記録だけを同じとみなす
+        found = closest(
+          candidates.filter((c) => c.amount === row.amount),
+          row.date,
+        );
+      } else if (asked) {
+        found = asked;
+        // 次からは名前で見分けられるよう、メールの利用先・内容をルールに覚える
+        const names = [...new Set([...asked.recurring_rules!.match_names, ...titles.flatMap((t) => (t ? [t] : []))])];
+        await this.db
+          .from('recurring_rules')
+          .update({ match_names: names })
+          .eq('id', asked.recurring_rule_id)
+          .eq('user_id', this.userId);
+      }
+    }
+    if (!found) return null;
+    await this.db
+      .from('transactions')
+      .update({ amount: row.amount, is_confirmed: true })
+      .eq('id', found.id)
+      .eq('user_id', this.userId);
+    await this.setStatus(row.id, 'duplicate', { duplicate_of: found.id });
+    return found.id;
+  }
+
+  /** 名前で決まらなかったとき、AI に同じ支払いか聞く。AI を使えなければ busy */
+  private async askSameTitle<T extends { date: string; amount: number; recurring_rules: { name: string } | null }>(
+    row: ImportRow,
+    titles: (string | null)[],
+    candidates: T[],
+  ): Promise<T | null | 'busy'> {
+    const { data: ai } = await this.db
+      .from('ai_settings')
+      .select('gemini_api_key, model')
+      .eq('user_id', this.userId)
+      .maybeSingle();
+    if (!ai?.gemini_api_key) return 'busy';
+    const list: SameTitleCandidate[] = candidates.map((c, index) => ({
+      index,
+      name: c.recurring_rules!.name,
+      date: c.date,
+      amount: c.amount,
+    }));
+    const question = sameTitleQuestion({ date: row.date!, amount: row.amount!, titles }, list);
+    for (const model of [...new Set([LIGHT_FALLBACK_MODEL, ai.model ?? FALLBACK_MODEL, FALLBACK_MODEL])]) {
+      try {
+        const out = await generateWithRetry(
+          ai.gemini_api_key,
+          model,
+          sameTitlePrompt(),
+          [{ role: 'user', text: question }],
+          true,
+        );
+        await this.db.from('ai_usage').insert({
+          user_id: this.userId,
+          model,
+          prompt_tokens: out.usageMetadata?.promptTokenCount ?? 0,
+          output_tokens: out.usageMetadata?.candidatesTokenCount ?? 0,
+        });
+        const text = (out.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('');
+        const index = readSameTitleAnswer(text, list);
+        return index === null ? null : candidates[index];
+      } catch (e) {
+        if (!(e instanceof GeminiError)) throw e;
+        if (e.status === 429 || isTemporary(e.status) || e.status === 404) continue;
+        return 'busy';
+      }
+    }
+    return 'busy';
+  }
+
+  /**
+   * 店名のないメール（カードの速報・銀行の「デビットカード」）で先に入れた記録に、あとのメールで店名が分かったとき、
+   * それが定期支払いの記録と同じ支払いなら、先に入れたメールの記録を消して、両方のメールを重複にする（定期支払いの記録を残す）
+   */
+  private async absorbIntoRecurring(row: ImportRow, earlier: ImportRow, direction: 'expense' | 'income') {
+    const recurring = await this.recurringDuplicate(row, direction, [row.raw_payee, this.resolve(row.raw_payee).payee]);
+    if (!recurring || !earlier.transaction_id) return false;
+    await this.db.from('transactions').delete().eq('id', earlier.transaction_id).eq('user_id', this.userId);
+    await this.setStatus(earlier.id, 'duplicate', { duplicate_of: recurring, transaction_id: null });
+    return true;
+  }
+
   /** 電子マネーへの入金のメールか（出金元はその種類の口座） */
   private isTopUp(row: ImportRow): boolean {
     if (!row.kind || (row.kind !== 'debit_mail' && row.kind !== 'bank_out')) return false;
@@ -328,7 +485,8 @@ export class Importer {
       .limit(20);
     const matches = (t: { auto_source: string | null; from_account_id: string | null; to_account_id: string | null }) =>
       (t.auto_source === null && t[side] === account) || (t.auto_source === 'photo' && side === 'from_account_id');
-    const found = (data ?? []).find(matches) ?? (side === 'from_account_id' ? await this.splitDuplicate(account, row) : undefined);
+    const found =
+      (data ?? []).find(matches) ?? (side === 'from_account_id' ? await this.splitDuplicate(account, row) : undefined);
     return found as { id: string; type: string; auto_source: string | null } | undefined;
   }
 
@@ -485,10 +643,19 @@ export class Importer {
       const target = topUpTarget(row.raw_payee, this.accountList, account);
       if (!target) return false;
       if (!(await duplicate('from_account_id'))) {
-        await this.insert(row, { type: 'transfer', from_account_id: account, to_account_id: target, payee: 'チャージ', raw_payee: row.raw_payee });
+        await this.insert(row, {
+          type: 'transfer',
+          from_account_id: account,
+          to_account_id: target,
+          payee: 'チャージ',
+          raw_payee: row.raw_payee,
+        });
       }
       return true;
     };
+    /** 定期支払いの記録と同じ支払いなら、記録は増やさない（recurringDuplicate） */
+    const recurring = async (direction: 'expense' | 'income') =>
+      !force && !!(await this.recurringDuplicate(row, direction, [row.raw_payee, this.resolve(row.raw_payee).payee]));
     const expense = (r: { payee: string | null; categoryId: string | null; needsPayee: boolean }) =>
       this.insert(row, {
         type: 'expense',
@@ -502,14 +669,19 @@ export class Importer {
     switch (row.kind) {
       case 'debit_mail': {
         // 連携サービス の「サンプルデビット」で先に入れた記録があれば、そこに店名を入れる
-        const { free: bankMail } = await this.sameUse(['bank_out'], row, MATCH_DAYS, (r) => isDebitCardName(r.raw_payee));
+        const { free: bankMail } = await this.sameUse(['bank_out'], row, MATCH_DAYS, (r) =>
+          isDebitCardName(r.raw_payee),
+        );
         if (bankMail) {
           // レシートの写真をまとめた記録なら、店名・カテゴリ・内訳は写真のまま（2026-11-02 ユーザーの指定）
-          if (!(await this.hasPhoto(bankMail.transaction_id!))) await this.fill(bankMail.transaction_id!, row.raw_payee);
+          if (!force && (await this.absorbIntoRecurring(row, bankMail, 'expense'))) return;
+          if (!(await this.hasPhoto(bankMail.transaction_id!)))
+            await this.fill(bankMail.transaction_id!, row.raw_payee);
           await this.setStatus(row.id, 'merged', { transaction_id: bankMail.transaction_id });
           return;
         }
         if (await topUp()) return;
+        if (await recurring('expense')) return;
         if (await duplicate('from_account_id', true)) return;
         await expense(this.resolve(row.raw_payee));
         return;
@@ -541,10 +713,16 @@ export class Importer {
         // ATM の引き出しは、銀行 → 現金の振替
         if (isAtm(row.raw_payee) && this.atmCash) {
           if (await duplicate('from_account_id')) return;
-          await this.insert(row, { type: 'transfer', from_account_id: account, to_account_id: this.atmCash, payee: 'ATM' });
+          await this.insert(row, {
+            type: 'transfer',
+            from_account_id: account,
+            to_account_id: this.atmCash,
+            payee: 'ATM',
+          });
           return;
         }
         if (await topUp()) return;
+        if (await recurring('expense')) return;
         // 未確認の予定（定期支払い・クレカの引き落としなど）があれば、それを確認済みにする
         const { data: plans } = await this.db
           .from('transactions')
@@ -558,7 +736,11 @@ export class Importer {
           .order('date')
           .limit(1);
         if (plans?.[0]) {
-          await this.db.from('transactions').update({ is_confirmed: true }).eq('id', plans[0].id).eq('user_id', this.userId);
+          await this.db
+            .from('transactions')
+            .update({ is_confirmed: true })
+            .eq('id', plans[0].id)
+            .eq('user_id', this.userId);
           await this.setStatus(row.id, 'confirmed_plan', { transaction_id: plans[0].id });
           return;
         }
@@ -570,7 +752,12 @@ export class Importer {
         // ATM の預け入れは、現金 → 銀行の振替
         if (isAtm(row.raw_payee) && this.atmCash) {
           if (await duplicate('to_account_id')) return;
-          await this.insert(row, { type: 'transfer', from_account_id: this.atmCash, to_account_id: account, payee: 'ATM' });
+          await this.insert(row, {
+            type: 'transfer',
+            from_account_id: this.atmCash,
+            to_account_id: account,
+            payee: 'ATM',
+          });
           return;
         }
         // 給料の予定（自動で入れたもの・働き先を付けて手で入れたもの）があれば、実際の額・日付に直して確認済みにする
@@ -584,6 +771,7 @@ export class Importer {
           await this.setStatus(row.id, 'confirmed_plan', { transaction_id: salary });
           return;
         }
+        if (await recurring('income')) return;
         if (await duplicate('to_account_id')) return;
         const r = this.resolve(row.raw_payee);
         await this.insert(row, {
@@ -605,6 +793,7 @@ export class Importer {
       case 'card_detail': {
         const { free: quick, taken } = await this.sameUse(['card_quick'], row, 0);
         if (quick) {
+          if (!force && (await this.absorbIntoRecurring(row, quick, 'expense'))) return;
           await this.fill(quick.transaction_id!, row.raw_payee);
           await this.setStatus(row.id, 'merged', { transaction_id: quick.transaction_id });
           return;
@@ -613,6 +802,7 @@ export class Importer {
           await this.setStatus(row.id, 'duplicate', { duplicate_of: taken.transaction_id });
           return;
         }
+        if (await recurring('expense')) return;
         if (await duplicate('from_account_id', true)) return;
         await expense(this.resolve(row.raw_payee));
         return;
@@ -620,4 +810,3 @@ export class Importer {
     }
   }
 }
-
