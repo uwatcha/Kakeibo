@@ -3,6 +3,7 @@ import { File } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import { useState } from 'react';
 
+import { decodeText, isSpreadsheet, isTextFile, spreadsheetToText } from './fileText';
 import { toJpegBase64 } from './image';
 
 /** 写真・PDF などは base64 で送る。大きすぎると送れないので、この大きさまで */
@@ -10,13 +11,20 @@ const MAX_BASE64 = 8_000_000;
 /** テキストのファイルは、この文字数まで */
 const MAX_TEXT = 150_000;
 
-/** AI入力で読み取るもの。CSV・JSON・テキストは文として、画像・PDF は base64 で送る */
+/** AI入力で読み取るもの。CSV・JSON・テキスト・表計算（xlsx など）は文として、画像・PDF は base64 で送る */
 export type Attachment = { key: string; name: string } & (
   { kind: 'file'; mimeType: string; data: string } | { kind: 'text'; text: string }
 );
 
-const isTextFile = (name: string, mimeType?: string) =>
-  /^text\//.test(mimeType ?? '') || /json|csv/.test(mimeType ?? '') || /\.(csv|json|txt|tsv)$/i.test(name);
+/** AI がそのまま読めるファイル（base64 で送る） */
+const isBinaryForAi = (name: string, mimeType?: string) =>
+  /^image\/|pdf/.test(mimeType ?? '') || /\.(pdf|jpe?g|png|webp|heic)$/i.test(name);
+
+/** 選んだファイルの中身。Web はブラウザのファイルから、スマホは端末のファイルから読む */
+async function readBytes(asset: DocumentPicker.DocumentPickerAsset): Promise<Uint8Array> {
+  if (asset.file) return new Uint8Array(await asset.file.arrayBuffer());
+  return new File(asset.uri).bytes();
+}
 
 /** AI入力の、写真を撮る・画像を選ぶ・ファイルを選ぶ。読み込めなかったときは error に理由 */
 export function useAttachments() {
@@ -66,29 +74,43 @@ export function useAttachments() {
 
   const addFile = async () => {
     try {
-      const result = await DocumentPicker.getDocumentAsync({
-        type: ['text/*', 'application/json', 'application/pdf', 'image/*', 'text/csv', 'text/comma-separated-values'],
-        copyToCacheDirectory: true,
-        multiple: true,
-      });
+      // どの種類も選べるようにする（端末によって CSV が text/csv 以外の種類になり、選べないことがある）。中身は名前と種類で見分ける
+      const result = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true, multiple: true });
       if (result.canceled || !result.assets?.length) return;
       const files: Attachment[] = [];
+      const errors: string[] = [];
       for (const asset of result.assets) {
-        const file = new File(asset.uri);
-        if (isTextFile(asset.name, asset.mimeType)) {
-          files.push({ key: asset.uri, name: asset.name, kind: 'text', text: (await file.text()).slice(0, MAX_TEXT) });
-          continue;
+        try {
+          if (isSpreadsheet(asset.name, asset.mimeType ?? undefined)) {
+            const text = spreadsheetToText(await readBytes(asset));
+            if (!text) throw new Error('表が空です');
+            files.push({ key: asset.uri, name: asset.name, kind: 'text', text: text.slice(0, MAX_TEXT) });
+          } else if (isTextFile(asset.name, asset.mimeType ?? undefined)) {
+            // 文字コードを見分けて読む（カード会社・銀行の CSV は Shift_JIS が多い）
+            const text = decodeText(await readBytes(asset));
+            files.push({ key: asset.uri, name: asset.name, kind: 'text', text: text.slice(0, MAX_TEXT) });
+          } else if (isBinaryForAi(asset.name, asset.mimeType ?? undefined)) {
+            const data = await new File(asset.uri).base64();
+            if (data.length > MAX_BASE64) throw new Error('大きすぎます');
+            files.push({
+              key: asset.uri,
+              name: asset.name,
+              kind: 'file',
+              mimeType: asset.mimeType ?? 'application/pdf',
+              data,
+            });
+          } else {
+            throw new Error('読めない種類のファイルです（画像・PDF・CSV・テキスト・Excel が読めます）');
+          }
+        } catch (e) {
+          errors.push(`${asset.name} を読み込めませんでした（${e instanceof Error ? e.message : String(e)}）`);
         }
-        const data = await file.base64();
-        if (data.length > MAX_BASE64) {
-          setError(`${asset.name} は大きすぎます`);
-          continue;
-        }
-        files.push({ key: asset.uri, name: asset.name, kind: 'file', mimeType: asset.mimeType ?? 'application/pdf', data });
       }
-      add(...files);
-    } catch {
-      setError('ファイルを読み込めませんでした');
+      if (files.length > 0) add(...files);
+      // add は前のエラーを消すので、そのあとに出す
+      if (errors.length > 0) setError(errors.join('\n'));
+    } catch (e) {
+      setError(`ファイルを読み込めませんでした（${e instanceof Error ? e.message : String(e)}）`);
     }
   };
 
