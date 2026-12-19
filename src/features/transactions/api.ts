@@ -11,7 +11,7 @@ export type TransactionInsert = Database['public']['Tables']['transactions']['In
 export type TransactionUpdate = Database['public']['Tables']['transactions']['Update'];
 
 /** 記録と内訳（並び順どおり）を読むときの select */
-const WITH_ITEMS = '*, items:transaction_items(category_id, name, amount, is_adjustment, sort_order)';
+const WITH_ITEMS = '*, items:transaction_items(category_id, name, amount, is_adjustment, shared, sort_order)';
 
 /** 内訳を並び順どおりにする */
 function sortItems<T extends { items?: unknown }>(t: T): T {

@@ -23,10 +23,15 @@ export async function fetchRecentExpenses(
 ): Promise<{ date: string; amount: number; recurring: boolean }[]> {
   const { data, error } = await supabase
     .from('transactions')
-    .select('date, amount, recurring_rule_id')
+    .select('date, amount, shared_amount, recurring_rule_id')
     .eq('type', 'expense')
     .eq('is_confirmed', true)
     .gte('date', since);
   if (error) throw error;
-  return data.map((t) => ({ date: t.date, amount: t.amount, recurring: t.recurring_rule_id !== null }));
+  // 含まれる立て替え（相手の分）は自分の生活費に入れない
+  return data.map((t) => ({
+    date: t.date,
+    amount: t.amount - t.shared_amount,
+    recurring: t.recurring_rule_id !== null,
+  }));
 }

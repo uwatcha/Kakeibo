@@ -713,6 +713,7 @@ export type Database = {
           id: string
           is_adjustment: boolean
           name: string | null
+          shared: boolean
           sort_order: number
           transaction_id: string
           user_id: string
@@ -725,6 +726,7 @@ export type Database = {
           id?: string
           is_adjustment?: boolean
           name?: string | null
+          shared?: boolean
           sort_order?: number
           transaction_id: string
           user_id?: string
@@ -736,6 +738,7 @@ export type Database = {
           id?: string
           is_adjustment?: boolean
           name?: string | null
+          shared?: boolean
           sort_order?: number
           transaction_id?: string
           user_id?: string
@@ -779,6 +782,7 @@ export type Database = {
           raw_payee: string | null
           recurring_rule_id: string | null
           related_transaction_id: string | null
+          shared_amount: number
           split_from_id: string | null
           statement_checked: boolean
           to_account_id: string | null
@@ -808,6 +812,7 @@ export type Database = {
           raw_payee?: string | null
           recurring_rule_id?: string | null
           related_transaction_id?: string | null
+          shared_amount?: number
           split_from_id?: string | null
           statement_checked?: boolean
           to_account_id?: string | null
@@ -836,6 +841,7 @@ export type Database = {
           raw_payee?: string | null
           recurring_rule_id?: string | null
           related_transaction_id?: string | null
+          shared_amount?: number
           split_from_id?: string | null
           statement_checked?: boolean
           to_account_id?: string | null

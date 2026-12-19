@@ -31,6 +31,10 @@ type TransactionLike = {
   memo: string | null;
   employer_id: string | null;
   is_confirmed: boolean;
+  /** 支払いに含まれる立て替えの合計（2026-12-19） */
+  shared_amount?: number;
+  /** 支払いに含まれる立て替えの記録なら、元の支払い */
+  split_from_id?: string | null;
 };
 type RuleLike = {
   name: string;
@@ -196,6 +200,10 @@ export function buildContext(source: AiSource, aliases: Aliases): string {
     const notes = [
       t.date > source.today ? '予定' : !t.is_confirmed ? '未確認' : null,
       t.employer_id ? `収入元 ${aliases.employer(t.employer_id)}` : null,
+      t.shared_amount
+        ? `うち立て替え ${formatYen(t.shared_amount)}（自分の支出は ${formatYen(t.amount - t.shared_amount)}）`
+        : null,
+      t.split_from_id ? '同じ日の支払いに含まれる分（お金はその支払いで出ている）' : null,
       t.memo ? 'メモあり' : null,
     ].filter(Boolean);
     lines.push(

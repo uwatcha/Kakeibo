@@ -26,6 +26,7 @@ export function categoryExpenseRows(
   transactions: readonly {
     type: string;
     amount: number;
+    shared_amount?: number | null;
     category_id: string | null;
     is_confirmed: boolean;
     items?: readonly TransactionItem[] | null;

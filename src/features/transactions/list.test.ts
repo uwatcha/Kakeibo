@@ -16,6 +16,7 @@ function txn(overrides: Partial<Transaction>): Transaction {
     auto_salary: false,
     statement_checked: false,
     split_from_id: null,
+    shared_amount: 0,
     auto_source: null,
     auto_reviewed: true,
     account_guessed: false,

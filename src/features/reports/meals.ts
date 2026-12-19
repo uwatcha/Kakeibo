@@ -46,6 +46,7 @@ export type MealStats = {
 type Expense = {
   type: string;
   amount: number;
+  shared_amount?: number | null;
   category_id: string | null;
   is_confirmed: boolean;
   items?: readonly TransactionItem[] | null;
@@ -87,7 +88,7 @@ export function computeMealStats(
       }
       mealTotal += piece.amount;
       if (kind === GROCERIES) groceries += piece.amount;
-      if (kind === READY_MEAL || kind === CAFETERIA) ready = true;
+      if ((kind === READY_MEAL || kind === CAFETERIA) && piece.amount > 0) ready = true;
       if (kind === EATING_OUT) eatOut += piece.amount;
     }
     if (ready) readyMeals += 1;

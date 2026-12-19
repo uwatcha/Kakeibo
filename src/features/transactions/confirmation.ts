@@ -24,8 +24,11 @@ export function needsAccount(t: {
   type: string;
   from_account_id: string | null;
   to_account_id: string | null;
+  split_from_id?: string | null;
 }): boolean {
   if (t.type === 'adjustment') return false;
+  // 支払いに含まれる立て替えは、お金が元の支払いで出ているので出金元を持たない（2026-12-19）
+  if (t.split_from_id) return t.to_account_id === null;
   if (t.type === 'expense') return t.from_account_id === null;
   if (t.type === 'income') return t.to_account_id === null;
   return t.from_account_id === null || t.to_account_id === null;

@@ -17,7 +17,11 @@ jest.mock('expo-router', () => {
   Stack.Screen = function Screen() {
     return null;
   };
-  return { router: { push: jest.fn(), back: jest.fn() }, Stack, useLocalSearchParams: () => mockParams.current };
+  return {
+    router: { push: jest.fn(), back: jest.fn(), replace: jest.fn() },
+    Stack,
+    useLocalSearchParams: () => mockParams.current,
+  };
 });
 const mockAccounts = [
   { id: 'bank', name: 'サンプル銀行', kind: 'bank', is_archived: false, is_reserved: false, default_category_id: null },
@@ -121,7 +125,10 @@ describe('記録の入力画面', () => {
         ],
       },
     ],
-    ['内訳から分けた立て替え', { type: 'advance', amount: 5400, to_account_id: 'friend', split_from_id: 'p1' }],
+    [
+      '支払いに含まれる立て替え（元の支払いへ移る）',
+      { type: 'advance', amount: 5400, from_account_id: null, to_account_id: 'friend', split_from_id: 'p1' },
+    ],
   ])('編集: %s', async (_, values) => {
     mockParams.current = { id: 't1' };
     mockTxn.current = { ...base, ...values };
@@ -129,16 +136,25 @@ describe('記録の入力画面', () => {
     expect(await renderAndCheck(<TransactionEditScreen />)).toEqual([]);
   });
 
-  it('編集: 内訳に立て替えの行がある支払い', async () => {
+  it('編集: 立て替えを含む支払い（品目に印）', async () => {
     mockParams.current = { id: 't1' };
     mockTxn.current = {
       ...base,
       type: 'expense',
-      amount: 3145,
-      items: [{ category_id: 'eat', name: null, amount: 3145, is_adjustment: false }],
+      amount: 8545,
+      shared_amount: 5400,
+      items: [{ category_id: 'eat', name: null, amount: 8545, is_adjustment: false, shared: true }],
     };
     mockSplit.current = [
-      { ...base, id: 'a1', type: 'advance', amount: 5400, to_account_id: 'friend', memo: '友達の分' },
+      {
+        ...base,
+        id: 'a1',
+        type: 'advance',
+        amount: 5400,
+        from_account_id: null,
+        to_account_id: 'friend',
+        split_from_id: 't1',
+      },
     ];
     expect(await renderAndCheck(<TransactionEditScreen />)).toEqual([]);
   });

@@ -33,12 +33,12 @@ import { RepaidAdvancesField, RepaymentField } from '@/features/transactions/for
 import { DuplicateDialog } from '@/features/transactions/form/DuplicateDialog';
 import { EmployerField } from '@/features/transactions/form/EmployerField';
 import { ItemsField } from '@/features/transactions/form/ItemsField';
+import { SharesField } from '@/features/transactions/form/SharesField';
 import { PayeeField, SUGGESTION_SPACE } from '@/features/transactions/form/PayeeField';
 import { PointsSection } from '@/features/transactions/form/PointsSection';
 import { useFormAssist } from '@/features/transactions/form/useFormAssist';
-import { isAdvanceItem } from '@/features/transactions/items';
 import {
-  advanceItems,
+  advanceShares,
   advanceRow,
   emptyFormValues,
   type FormValues,
@@ -159,6 +159,12 @@ export default function TransactionEditScreen() {
     presetRecord: { date: params.date, amount: params.amount, payee: params.payee, direction: params.direction },
   });
 
+  // 支払いに含まれる立て替えの記録は、元の支払いの画面で直す（口座を持たないので、立て替えの画面では保存できない）
+  useEffect(() => {
+    const parentId = transaction.data?.split_from_id;
+    if (parentId) router.replace({ pathname: '/transaction/[id]', params: { id: parentId } });
+  }, [transaction.data?.split_from_id]);
+
   // 編集: 保存済みの記録をフォームに入れる
   useEffect(() => {
     if (transaction.data && splitAdvances.data) reset(toFormValues(transaction.data, splitAdvances.data));
@@ -186,7 +192,7 @@ export default function TransactionEditScreen() {
         isNew &&
         MERGEABLE_TYPES.includes(values.type) &&
         itemRows(values).length === 0 &&
-        advanceItems(values).length === 0
+        advanceShares(values).length === 0
       ) {
         const found = findManualConflict(row, await fetchRecordsAround(row.date, row.date, RECURRING_MATCH_DAYS));
         if (found) {
@@ -227,8 +233,8 @@ export default function TransactionEditScreen() {
         const reviewed = needsReview ? { auto_reviewed: true } : {};
         await update.mutateAsync({ id, values: { ...row, ...unsplit, ...reviewed } });
       }
-      // 内訳の立て替えの行は、別の立て替えの記録にする（支払いでなくなった・行を消したら、作ってあったものを消す）
-      const advances = advanceItems(values).map((a) => ({ id: a.id, ...advanceRow(row, savedId, a) }));
+      // 支払いに含まれる立て替えは、相手ごとに口座のない立て替えの記録にする（支払いでなくなった・相手を消したら、作ってあったものを消す）
+      const advances = advanceShares(values).map((a) => ({ id: a.id, ...advanceRow(row, savedId, a) }));
       if (advances.length > 0 || (splitAdvances.data?.length ?? 0) > 0) {
         await syncAdvances.mutateAsync({ parentId: savedId, rows: advances });
       }
@@ -404,7 +410,7 @@ export default function TransactionEditScreen() {
 
         <AccountFields control={control} errors={errors} type={type} accounts={accountList} balances={balances} />
 
-        {rule.categoryKind && !(type === 'expense' && items.some((i) => !isAdvanceItem(i))) && (
+        {rule.categoryKind && !(type === 'expense' && items.length > 0) && (
           <Controller
             control={control}
             name="categoryId"
@@ -426,13 +432,12 @@ export default function TransactionEditScreen() {
 
         {/* 支払いの内訳（品目ごとのカテゴリ。最後に割引・調整の行） */}
         {type === 'expense' && (
-          <ItemsField
-            control={control}
-            categories={categories.data!}
-            accounts={accountList}
-            balances={balances}
-            error={errors.items?.message}
-          />
+          <ItemsField control={control} categories={categories.data!} error={errors.items?.message} />
+        )}
+
+        {/* 支払いに含まれる立て替え（相手ごとの金額。2026-12-19） */}
+        {type === 'expense' && (
+          <SharesField control={control} accounts={accountList} balances={balances} error={errors.shares?.message} />
         )}
 
         {/* 給与・アルバイトの収入では、収入元（働き先）を必ず選ぶ */}
@@ -508,7 +513,7 @@ export default function TransactionEditScreen() {
           <Dialog.Title>この記録を削除しますか？</Dialog.Title>
           <Dialog.Content>
             <Text variant="bodyMedium">
-              {(splitAdvances.data?.length ?? 0) > 0 ? '内訳の立て替えの記録も一緒に削除します。' : ''}
+              {(splitAdvances.data?.length ?? 0) > 0 ? '含まれる立て替えの記録も一緒に削除します。' : ''}
               削除すると元に戻せません。
             </Text>
           </Dialog.Content>

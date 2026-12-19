@@ -1,4 +1,5 @@
 import type { Transaction } from './api';
+import { ownExpense } from './items';
 
 export type DaySection = { date: string; data: Transaction[] };
 
@@ -20,12 +21,12 @@ export function monthTotals(transactions: readonly Transaction[]): { income: num
   for (const t of transactions) {
     if (!t.is_confirmed) continue;
     if (t.type === 'income') income += t.amount;
-    else if (t.type === 'expense') expense += t.amount;
+    else if (t.type === 'expense') expense += ownExpense(t);
   }
   return { income, expense };
 }
 
 /** その日の支出（確認済みの支払いだけの合計）。記録画面の日付の見出しに出す */
 export function dayExpense(section: DaySection): number {
-  return section.data.reduce((sum, t) => (t.type === 'expense' && t.is_confirmed ? sum + t.amount : sum), 0);
+  return section.data.reduce((sum, t) => (t.type === 'expense' && t.is_confirmed ? sum + ownExpense(t) : sum), 0);
 }

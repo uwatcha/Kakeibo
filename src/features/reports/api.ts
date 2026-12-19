@@ -10,6 +10,8 @@ export type Movement = {
   payee: string | null;
   type: Database['public']['Enums']['txn_type'];
   amount: number;
+  /** 支払いに含まれる立て替え（支出として数えるのは amount − shared_amount） */
+  shared_amount?: number;
   from_account_id: string | null;
   to_account_id: string | null;
   /** 日付は過ぎたが未確認の記録（残高にはまだ入っていない）。予定として明日の日付で扱う */
@@ -23,7 +25,7 @@ export type Movement = {
 export async function fetchMovementsAfter(date: string): Promise<Movement[]> {
   const { data, error } = await supabase
     .from('transactions')
-    .select('id, date, type, amount, payee, from_account_id, to_account_id, is_confirmed')
+    .select('id, date, type, amount, shared_amount, payee, from_account_id, to_account_id, is_confirmed')
     .or(`date.gt.${date},is_confirmed.eq.false`);
   if (error) throw error;
   return asMovements(data, toTokyoDateString());

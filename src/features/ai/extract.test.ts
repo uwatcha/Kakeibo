@@ -233,9 +233,9 @@ describe('レシートの品目の内訳', () => {
       aliases,
     );
     expect(draft.items).toEqual([
-      { category_id: 'food', name: 'パン', amount: 300, is_adjustment: false },
-      { category_id: null, name: '洗剤', amount: 750, is_adjustment: false },
-      { category_id: null, name: null, amount: -50, is_adjustment: true },
+      { category_id: 'food', name: 'パン', amount: 300, is_adjustment: false, shared: false },
+      { category_id: null, name: '洗剤', amount: 750, is_adjustment: false, shared: false },
+      { category_id: null, name: null, amount: -50, is_adjustment: true, shared: false },
     ]);
     // 金額の大きい品目（洗剤）が未分類なので、記録のカテゴリは AI が付けた全体のカテゴリのまま
     expect(draft.categoryId).toBe('food');

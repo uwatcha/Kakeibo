@@ -2,8 +2,8 @@ import type { Category } from '@/features/categories/api';
 
 import type { Transaction } from '../api';
 import {
-  advanceItems,
   advanceRow,
+  advanceShares,
   emptyFormValues,
   itemRows,
   toFormValues,
@@ -107,8 +107,8 @@ describe('toFormValues', () => {
   });
 });
 
-describe('内訳の立て替えの行（2026-11-06）', () => {
-  // スーパーの 8,545円のうち、5,400円を友だちに立て替え、2,000円が交際費、残りが食費
+describe('支払いに含まれる立て替え（2026-12-19）', () => {
+  // スーパーの 8,545円のうち、5,400円を友だちに立て替え（食費の品目に含める）。交際費 2,000円は自分の分
   const values = {
     ...emptyFormValues(today),
     amount: '8545',
@@ -116,71 +116,67 @@ describe('内訳の立て替えの行（2026-11-06）', () => {
     payee: 'スーパー',
     date: '2026-10-20',
     items: [
-      { key: 'a', name: '友だちの分', categoryId: null, amount: '5400', advanceToId: 'friend' },
+      { key: 'a', name: '肉', categoryId: 'food', amount: '6545', shared: true },
       { key: 'b', name: '', categoryId: 'social', amount: '2000' },
-      { key: 'c', name: '', categoryId: 'food', amount: '1145' },
     ],
+    shares: [{ key: 's', toAccountId: 'friend', amount: '5400' }],
   };
 
-  it('支払いは立て替えを引いた自分の分にし、立て替えの行は内訳に入れない', () => {
+  it('支払いの金額は払った額のまま、品目はカテゴリと立て替えの印を持つ', () => {
     expect(validateForm(values, accounts, categories)).toEqual({});
     const row = toTransactionRow(values, categories, today);
-    expect(row).toMatchObject({ type: 'expense', amount: 3145, category_id: 'social' });
+    expect(row).toMatchObject({ type: 'expense', amount: 8545, category_id: 'food' });
     expect(itemRows(values)).toEqual([
-      { category_id: 'social', name: null, amount: 2000, is_adjustment: false },
-      { category_id: 'food', name: null, amount: 1145, is_adjustment: false },
+      { category_id: 'food', name: '肉', amount: 6545, is_adjustment: false, shared: true },
+      { category_id: 'social', name: null, amount: 2000, is_adjustment: false, shared: false },
     ]);
   });
 
-  it('立て替えの行は、同じ口座・日付・内容の立て替えの記録にする（品名はメモ）', () => {
+  it('相手の分は、口座のない立て替えの記録にする（日付・内容・確認の状態は元の支払いと同じ）', () => {
     const row = toTransactionRow(values, categories, today);
-    expect(advanceItems(values).map((a) => advanceRow(row, 'parent', a))).toEqual([
+    expect(advanceShares(values).map((a) => advanceRow(row, 'parent', a))).toEqual([
       {
         type: 'advance',
         amount: 5400,
-        from_account_id: 'bank',
+        from_account_id: null,
         to_account_id: 'friend',
         category_id: null,
         date: '2026-10-20',
         payee: 'スーパー',
-        memo: '友だちの分',
+        memo: null,
         is_confirmed: true,
         split_from_id: 'parent',
       },
     ]);
   });
 
-  it('立て替えだけなら、残りは記録のカテゴリのまま', () => {
-    const only = { ...values, categoryId: 'food', items: values.items.slice(0, 1) };
-    expect(toTransactionRow(only, categories, today)).toMatchObject({ amount: 3145, category_id: 'food' });
+  it('内訳がなくても立て替えを入れられ、記録のカテゴリはそのまま', () => {
+    const only = { ...values, categoryId: 'food', items: [] };
+    expect(validateForm(only, accounts, categories)).toEqual({});
+    expect(toTransactionRow(only, categories, today)).toMatchObject({ amount: 8545, category_id: 'food' });
     expect(itemRows(only)).toEqual([]);
   });
 
-  it('立て替えの合計が金額以上なら保存できない', () => {
-    const over = { ...values, items: [{ ...values.items[0], amount: '8545' }] };
-    expect(validateForm(over, accounts, categories).items).toBe('立て替えの合計は金額より少なくしてください');
+  it('相手がない・金額が0・合計が金額を超えるなら保存できない', () => {
+    const noPerson = { ...values, shares: [{ key: 's', toAccountId: null, amount: '100' }] };
+    expect(validateForm(noPerson, accounts, categories).shares).toBe('立て替えの相手を選んでください');
+    const zero = { ...values, shares: [{ key: 's', toAccountId: 'friend', amount: '0' }] };
+    expect(validateForm(zero, accounts, categories).shares).toBe('立て替えの金額は1円以上で入力してください');
+    const over = { ...values, shares: [{ key: 's', toAccountId: 'friend', amount: '9000' }] };
+    expect(validateForm(over, accounts, categories).shares).toBe('立て替えの合計は金額以下にしてください');
   });
 
-  it('開き直すと、金額の欄は立て替えを足した合計、立て替えは内訳の行に戻る', () => {
+  it('開き直すと、金額は払った額、立て替えは相手ごとの行、品目の印も戻る', () => {
     const parent = {
       type: 'expense',
-      amount: 3145,
+      amount: 8545,
       from_account_id: 'bank',
-      items: [{ category_id: 'social', name: null, amount: 2000, is_adjustment: false }],
+      items: [{ category_id: 'food', name: '肉', amount: 6545, is_adjustment: false, shared: true }],
     } as unknown as Transaction;
-    const advance = { id: 'adv', amount: 5400, to_account_id: 'friend', memo: '友だちの分' } as unknown as Transaction;
+    const advance = { id: 'adv', amount: 5400, to_account_id: 'friend' } as unknown as Transaction;
     const form = toFormValues(parent, [advance]);
     expect(form.amount).toBe('8545');
-    expect(form.items).toEqual([
-      { key: 'item-0', name: '', categoryId: 'social', amount: '2000' },
-      {
-        key: 'advance-adv',
-        name: '友だちの分',
-        categoryId: null,
-        amount: '5400',
-        advanceToId: 'friend',
-        advanceId: 'adv',
-      },
-    ]);
+    expect(form.items).toEqual([{ key: 'item-0', name: '肉', categoryId: 'food', amount: '6545', shared: true }]);
+    expect(form.shares).toEqual([{ key: 'share-adv', id: 'adv', toAccountId: 'friend', amount: '5400' }]);
   });
 });

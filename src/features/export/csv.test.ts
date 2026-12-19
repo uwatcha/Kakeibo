@@ -32,6 +32,7 @@ describe('transactionsToCsv', () => {
       raw_payee: null,
       statement_checked: false,
       split_from_id: null,
+      shared_amount: 0,
     };
     const csv = transactionsToCsv(
       [

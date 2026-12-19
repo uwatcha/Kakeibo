@@ -14,14 +14,15 @@ import {
   validateDraft,
 } from '../transactionRules';
 import {
-  isAdvanceItem,
   type ItemDraft,
   mainCategory,
   ownAmount,
+  type ShareDraft,
   type SplitAdvance,
   splitAdvances,
   toItemDrafts,
   toItemRows,
+  toShareDrafts,
   type TransactionItem,
 } from '../items';
 
@@ -47,9 +48,17 @@ export type FormValues = {
   repaidAdvanceIds: string[];
   /** 支払いの内訳の品目の行（2026-11-02。空なら内訳なし。調整の行は保存のときに計算する） */
   items: ItemDraft[];
+  /** 支払いに含まれる立て替え（2026-12-19。相手ごとの金額。保存すると口座のない立て替えの記録になる） */
+  shares: ShareDraft[];
 };
 
-export type FormErrors = DraftErrors & { listPrice?: string; pointsUsed?: string; employerId?: string; items?: string };
+export type FormErrors = DraftErrors & {
+  listPrice?: string;
+  pointsUsed?: string;
+  employerId?: string;
+  items?: string;
+  shares?: string;
+};
 
 export function emptyFormValues(today: string): FormValues {
   return {
@@ -68,18 +77,18 @@ export function emptyFormValues(today: string): FormValues {
     relatedTransactionId: null,
     repaidAdvanceIds: [],
     items: [],
+    shares: [],
   };
 }
 
 /**
  * 保存済みの記録をフォームの値にする。残高調整は口座を fromAccountId にまとめて持ち、保存時に向きで振り分ける。
- * advances はその支払いから分けた立て替えの記録（split_from_id）で、金額の欄は立て替えを足した合計にする
+ * advances はその支払いに含まれる立て替えの記録（split_from_id）。金額は払った額のまま
  */
 export function toFormValues(t: Transaction, advances: readonly Transaction[] = []): FormValues {
-  const split = t.type === 'expense' ? advances : [];
   return {
     type: t.type,
-    amount: String(t.amount + split.reduce((sum, a) => sum + a.amount, 0)),
+    amount: String(t.amount),
     fromAccountId: t.type === 'adjustment' ? (t.from_account_id ?? t.to_account_id) : t.from_account_id,
     toAccountId: t.type === 'adjustment' ? null : t.to_account_id,
     adjustmentDirection: t.type === 'adjustment' && t.from_account_id ? 'decrease' : 'increase',
@@ -93,7 +102,8 @@ export function toFormValues(t: Transaction, advances: readonly Transaction[] = 
     relatedTransactionId: t.related_transaction_id,
     // 立て替えの側に書いてあるので、画面で読み込んでから入れる
     repaidAdvanceIds: [],
-    items: t.type === 'expense' ? toItemDrafts(t.items, split) : [],
+    items: t.type === 'expense' ? toItemDrafts(t.items) : [],
+    shares: t.type === 'expense' ? toShareDrafts(advances) : [],
   };
 }
 
@@ -118,37 +128,41 @@ export function validateForm(
     values.items.some((i) => i.amount.trim() !== '' && parseSignedYen(i.amount) === null)
   ) {
     errors.items = '内訳の金額は整数（円）で入力してください';
-  } else if (values.type === 'expense' && values.items.some((i) => isAdvanceItem(i) && !(parseYen(i.amount)! > 0))) {
-    errors.items = '立て替えの金額は1円以上で入力してください';
-  } else if (values.type === 'expense' && !errors.amount && ownAmount(parseYen(values.amount)!, values.items) <= 0) {
-    errors.items = '立て替えの合計は金額より少なくしてください';
+  }
+  if (values.type === 'expense' && values.shares.length > 0) {
+    if (values.shares.some((sh) => !sh.toAccountId)) errors.shares = '立て替えの相手を選んでください';
+    else if (values.shares.some((sh) => !(parseYen(sh.amount)! > 0)))
+      errors.shares = '立て替えの金額は1円以上で入力してください';
+    else if (!errors.amount && ownAmount(parseYen(values.amount)!, values.shares) < 0) {
+      errors.shares = '立て替えの合計は金額以下にしてください';
+    }
   }
   return errors;
 }
 
-/** 保存する内訳の行（支払いだけ。合計は金額の欄から立て替えの行を引いた自分の分） */
+/** 保存する内訳の行（支払いだけ。調整の行 = 払った合計 − 品目の合計） */
 export function itemRows(values: FormValues): TransactionItem[] {
   const total = parseYen(values.amount);
-  return values.type === 'expense' && total !== null ? toItemRows(ownAmount(total, values.items), values.items) : [];
+  return values.type === 'expense' && total !== null ? toItemRows(total, values.items) : [];
 }
 
-/** 内訳の立て替えの行（支払いだけ） */
-export const advanceItems = (values: FormValues): SplitAdvance[] =>
-  values.type === 'expense' ? splitAdvances(values.items) : [];
+/** 支払いに含まれる立て替え（支払いだけ） */
+export const advanceShares = (values: FormValues): SplitAdvance[] =>
+  values.type === 'expense' ? splitAdvances(values.shares) : [];
 
 /**
- * 内訳の立て替えの行から作る立て替えの記録: 元の支払いと同じ口座・日付・内容・確認の状態で、品名はメモに入れる
+ * 支払いに含まれる立て替えの記録: 口座はなし（お金は元の支払いで出ている）。日付・内容・確認の状態は元の支払いと同じ
  */
 export function advanceRow(parent: ReturnType<typeof toTransactionRow>, parentId: string, advance: SplitAdvance) {
   return {
     type: 'advance',
     amount: advance.amount,
-    from_account_id: parent.from_account_id,
+    from_account_id: null,
     to_account_id: advance.toAccountId,
     category_id: null,
     date: parent.date,
     payee: parent.payee,
-    memo: advance.name,
+    memo: null,
     is_confirmed: parent.is_confirmed,
     split_from_id: parentId,
   } satisfies Omit<TransactionInsert, 'user_id'>;
@@ -156,9 +170,8 @@ export function advanceRow(parent: ReturnType<typeof toTransactionRow>, parentId
 
 /** フォームの値を保存する行にする（validateForm を通ったあとに呼ぶ）。その種類で使わない欄は空にする */
 export function toTransactionRow(values: FormValues, categories: readonly Category[], today: string) {
-  // 支払いは、内訳の立て替えの行を引いた自分の分（立て替えは別の記録になる）
-  const total = parseYen(values.amount)!;
-  const amount = values.type === 'expense' ? ownAmount(total, values.items) : total;
+  // 支払いの金額は払った額のまま（含まれる立て替えは別の、口座のない立て替えの記録になる）
+  const amount = parseYen(values.amount)!;
   const { fromAccountId, toAccountId } = normalizeAccounts({ ...values, amount });
   return {
     type: values.type,

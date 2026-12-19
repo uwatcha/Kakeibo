@@ -11,6 +11,7 @@ import { payPeriodForMonth } from '@/features/employers/payday';
 import { balancesWithPlans, projectUntil } from '@/features/reports/balanceSeries';
 import { useMovementsAfter } from '@/features/reports/hooks';
 import { formatDay } from '@/lib/date';
+import { ownExpense } from '@/features/transactions/items';
 import { formatYen } from '@/lib/money';
 import { RADIUS } from '@/theme';
 
@@ -89,7 +90,7 @@ export function SincePaydayChart({
   );
   const inPeriod = movements.data.filter((m) => m.date > start.date && m.date <= end.date);
   const income = inPeriod.filter((m) => m.type === 'income').reduce((s, m) => s + m.amount, 0);
-  const expense = inPeriod.filter((m) => m.type === 'expense').reduce((s, m) => s + m.amount, 0);
+  const expense = inPeriod.filter((m) => m.type === 'expense').reduce((s, m) => s + ownExpense(m), 0);
   const todayIndex = points.findLastIndex((p) => p.date <= today);
   const hasPlanned = todayIndex < points.length - 1;
 
